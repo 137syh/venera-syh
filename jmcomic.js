@@ -1,7 +1,7 @@
 class JM extends ComicSource {
     name = "禁漫天堂X"
     key = "jmx"
-    version = "2.1.0"
+    version = "2.2.0"
     minAppVersion = "1.6.0"
 
     static jmVersion = "2.1.7"
@@ -11,7 +11,9 @@ class JM extends ComicSource {
     dailyCheckInInProgress = false
     _shuntMapping = null
     _activeApiIndex = 0
-    _lastDomainRefresh = 0
+    _userActive = false
+    _reloginLock = false
+    _folderCache = null
 
     static fallbackServers = [
         "www.cdnhjk.net",
@@ -19,27 +21,28 @@ class JM extends ComicSource {
         "www.cdngwc.net",
         "www.cdngwc.club",
         "www.cdnutc.me",
+        "www.cdnutc.club",
+        "www.cdnutc.cc",
     ];
-    // 补充域名池：
     static extraServers = [
         "www.cdntwice.org",
         "www.cdnsha.org",
         "www.cdnaspa.cc",
         "www.cdnntr.cc",
     ];
-    // 初始活跃域名池 = 主池 + 补充池（远端刷新成功后会被覆盖为最新域名）
     static apiDomains = [...JM.fallbackServers, ...JM.extraServers];
-    static imageUrl = "https://cdn-msp.jmapinodeudzn.net"
-    // 图片CDN备用池：
+    static domainServerUrls = [
+        "https://rup4a04-c01.tos-ap-southeast-1.bytepluses.com/newsvr-2025.txt",
+        "https://rup4a04-c02.tos-cn-hongkong.bytepluses.com/newsvr-2025.txt",
+        "https://rup4a04-c03.tos-cn-beijing.bytepluses.com.cn/newsvr-2025.txt",
+    ]
+    static imageUrl = "https://cdn-msp.jmapiproxy1.cc"
     static fallbackImageUrls = [
-        "https://cdn-msp.jmapinodeudzn.net",
-        "https://cdn-msp.jmapinodeudzn.cc",
         "https://cdn-msp.jmapiproxy1.cc",
         "https://cdn-msp.jmapiproxy2.cc",
         "https://cdn-msp.jmapiproxy3.cc",
-        "https://cdn-msp2.jmapiproxy2.cc",
-        "https://cdn-msp3.jmapiproxy2.cc",
-        "https://cdn-msp3.jmapinodeudzn.net",
+        "https://cdn-msp.jmapinodeudzn.net",
+        "https://cdn-msp.jmapinodeudzn.cc",
     ]
 
     static ua = "Mozilla/5.0 (Linux; Android 10; K; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/130.0.0.0 Mobile Safari/537.36"
@@ -49,57 +52,61 @@ class JM extends ComicSource {
     }
 
     get baseUrl() {
-        // 按用户在设置中选择的 Api 域名线路
         let index = parseInt(this.loadSetting('apiDomain')) - 1;
         if (isNaN(index) || index < 0 || index >= JM.apiDomains.length) {
-            index = 0;
+            index = this._fallbackApiIndex();
         }
         this._activeApiIndex = index;
         return `https://${JM.apiDomains[index]}`;
     }
 
-    /**
-     * 完整域名列表（固定顺序）：
-     * 固定顺序保证"线路 N"编号与域名稳定对应，测速结果编号不随远端刷新而乱序
-     */
-    _getAllTestDomains() {
-        const seen = new Set()
-        const result = []
-        const push = (d) => { if (d && !seen.has(d)) { seen.add(d); result.push(d) } }
-        // 1. 内置主池（固定 1-5）
-        for (let d of JM.fallbackServers) push(d)
-        // 2. 补充池（固定 6-9）
-        for (let d of JM.extraServers) push(d)
-        // 3. 远端刷新新增的域名（追加在后，编号 10+）
-        for (let d of JM.apiDomains) push(d)
-        return result
+    _fallbackApiIndex() {
+        const prefer = "www.cdngwc.net"
+        let i = JM.apiDomains.indexOf(prefer)
+        return i >= 0 ? i : 0
     }
 
-    /**
-     * 合并远端域名列表与内置池：保持主池+补充池在前，远端新增域名追加在后（去重）
-     * 防止"刷新域名列表"后备用域名丢失，同时保证线路编号稳定
-     */
-    _mergeDomainPools(remoteServers) {
+    _mergeDomainPools(list) {
         const seen = new Set()
-        const result = []
-        const push = (d) => { if (d && !seen.has(d)) { seen.add(d); result.push(d) } }
-        // 内置主池 + 补充池固定在前
-        for (let d of JM.fallbackServers) push(d)
-        for (let d of JM.extraServers) push(d)
-        // 远端域名追加（去重后的新增项）
-        for (let d of remoteServers) push(d)
-        return result
-    }
-
-    // 自动选择可用域名：用户设置线路优先 > 其余域名池
-    _resolveBaseUrls() {
-        const all = this._getAllTestDomains()
-        let index = parseInt(this.loadSetting('apiDomain')) - 1;
-        if (isNaN(index) || index < 0 || index >= JM.apiDomains.length) {
-            index = 0;
+        const out = []
+        for (let d of [...JM.fallbackServers, ...JM.extraServers, ...(list || [])]) {
+            if (!d || seen.has(d)) continue
+            seen.add(d)
+            out.push(d)
         }
-        const primary = JM.apiDomains[index];
-        return [primary, ...all.filter((d) => d !== primary)];
+        return out
+    }
+
+    _getAllTestDomains() {
+        return this._mergeDomainPools(JM.apiDomains)
+    }
+
+    _resolveBaseUrls() {
+        return this._getAllTestDomains()
+    }
+
+    _rebuildUrlCandidates(url) {
+        try {
+            const m = url.match(/^(https:\/\/[^/]+)(\/.*)?$/)
+            if (!m) return [url]
+            const host = m[1]
+            const path = m[2] || ""
+            const list = []
+            const seen = new Set()
+            if (host.indexOf("https://") === 0) {
+                list.push(host + path)
+                seen.add(host)
+            }
+            for (let d of this._resolveBaseUrls()) {
+                const h = `https://${d}`
+                if (seen.has(h)) continue
+                seen.add(h)
+                list.push(h + path)
+            }
+            return list.length > 0 ? list : [url]
+        } catch (e) {
+            return [url]
+        }
     }
 
     get imageUrl() {
@@ -175,7 +182,6 @@ class JM extends ComicSource {
         return `${this.imageUrl}/media/users/${imageName}`
     }
 
-    // 把用户输入的任意 id（含 JM 前缀、冒号、中文标题、章节号 ep_xxx 等）清洗成纯数字漫画 id
     _normalizeComicId(input) {
         if (input == null) return input
         let id = String(input).trim()
@@ -221,16 +227,21 @@ class JM extends ComicSource {
     // ---------- 初始化 ----------
     async init() {
         this._backgroundReady = false;
-        setTimeout(() => this._initBackground(), 0);
+        this._userActive = false;
+        setTimeout(() => this._initBackground(), 10000);
     }
 
     async _initBackground() {
         if (this._backgroundReady) return;
         try {
+            if (this._userActive) return;
             if (this.loadSetting('refreshDomainsOnStart')) await this.refreshApiDomains(false);
+            if (this._userActive) return;
             await this.refreshImgUrl(false);
+            if (this._userActive) return;
             await this._autoLogin();
             if (this.loadSetting("dailyCheckInTask")) {
+                if (this._userActive) return;
                 this.dailyCheckIn(true).catch(() => {});
             }
             this._backgroundReady = true;
@@ -257,6 +268,7 @@ class JM extends ComicSource {
         try {
             let time = Math.floor(Date.now() / 1000);
             let res = await Network.get(`${this.baseUrl}/favorite?page=1`, this.getApiHeaders(time));
+            if (res.status === 401) return false
             if (res.status >= 500) {
                 console.log("服务器临时不可用 (" + res.status + ")，跳过登录验证");
                 return true;
@@ -269,27 +281,21 @@ class JM extends ComicSource {
     }
 
     // ---------- 域名刷新 ----------
-    // 官方 jmcomic 库 API_URL_DOMAIN_SERVER_LIST：三个发布源互为备份
-    static domainServerUrls = [
-        "https://rup4a04-c01.tos-ap-southeast-1.bytepluses.com/newsvr-2025.txt",
-        "https://rup4a04-c02.tos-cn-hongkong.bytepluses.com/newsvr-2025.txt",
-        "https://rup4a04-c03.tos-cn-beijing.bytepluses.com.cn/newsvr-2025.txt",
-    ]
-
     async _fetchDomainServers() {
         let domainSecret = "diosfjckwpqpdfjkvnqQjsik"
         for (let serverUrl of JM.domainServerUrls) {
             try {
-                let res = await fetch(serverUrl, { headers: this.baseHeaders });
+                let res = await Promise.race([
+                    fetch(serverUrl, { headers: this.baseHeaders }),
+                    new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 8000))
+                ])
                 if (res && res.status === 200) {
-                    let data = this.convertData(await res.text(), domainSecret)
-                    let json = JSON.parse(data)
+                    let json = JSON.parse(this.convertData(await res.text(), domainSecret))
                     if (json["Server"] && json["Server"].length > 0) {
                         return { servers: json["Server"], source: serverUrl }
                     }
                 }
             } catch (error) {
-                // 尝试下一个发布源
             }
         }
         return { servers: null, source: null }
@@ -300,22 +306,20 @@ class JM extends ComicSource {
         let message = ""
         let servers = []
         let domains = []
-        let { servers: fetchedServers } = await this._fetchDomainServers()
-        if (fetchedServers) {
-            servers = fetchedServers
+        let fetched = await this._fetchDomainServers()
+        if (fetched && fetched.servers) {
+            servers = fetched.servers
             title = "更新成功"
-            message = "已获取最新域名（自动合并 jm1.4.0 备用池）：\n\n"
+            message = "已获取最新域名：\n\n"
         }
         if (servers.length === 0) {
             title = "更新失败"
-            message = "使用内置域名（主池 + jm1.4.0 补充池）：\n\n"
+            message = "使用内置域名：\n\n"
             servers = [...JM.fallbackServers, ...JM.extraServers]
         }
-        // 远端域名与补充池合并去重，防止刷新后备用域名丢失
         domains = this._mergeDomainPools(servers)
         for (let i = 0; i < domains.length; i++) {
-            let isBackup = JM.extraServers.includes(domains[i])
-            message = message + `线路${i + 1}:  ${domains[i]}${isBackup ? "  (备用)" : ""}\n\n`
+            message = message + `线路${i + 1}:  ${domains[i]}\n\n`
         }
         if (showConfirmDialog) {
             UI.showDialog(
@@ -344,9 +348,22 @@ class JM extends ComicSource {
 
     async refreshImgUrl(showMessage) {
         let option = parseInt(this.loadSetting('imageStream')) || 1
-        const force = !!showMessage
-        let mapping = await this._buildShuntMapping(force)
-        let actualIndex = mapping[Math.min(option - 1, mapping.length - 1)]
+
+        if (!showMessage) {
+            let cached = this.loadData('imgUrlCache')
+            if (cached && cached.ts && (Date.now() - cached.ts) < 6 * 60 * 60 * 1000 && cached.url) {
+                this.overwriteImgUrl(cached.url)
+                return
+            }
+        }
+
+        let actualIndex
+        if (showMessage) {
+            let mapping = await this._buildShuntMapping(true)
+            actualIndex = mapping[Math.min(option - 1, mapping.length - 1)]
+        } else {
+            actualIndex = Math.min(option, 10)
+        }
 
         let res = await this.get(
             `${this.baseUrl}/setting?app_img_shunt=${actualIndex}&express=`
@@ -357,20 +374,18 @@ class JM extends ComicSource {
                 UI.showMessage(`图片分流 ${option} → 实际线路${actualIndex}:\n${setting["img_host"]}`)
             }
             this.overwriteImgUrl(setting["img_host"])
+            this.saveData('imgUrlCache', {
+                ts: Date.now(),
+                url: setting["img_host"]
+            })
         }
     }
 
-    /**
-     * 构建去重后的分流映射表：选项 N → 第 N 个不重复的实际分流编号
-     * 同时缓存所有分流的原始结果供 testImageSpeed 复用
-     * @returns {Promise<number[]>} 如 [1, 2, 3, 4, 6, 9]
-     */
     async _buildShuntMapping(forceRefresh = false) {
         const SHUNT_TTL = 12 * 60 * 60 * 1000
         if (!forceRefresh && this._shuntMapping && this._shuntMapping.length > 0) {
             return this._shuntMapping
         }
-        // 尝试读取持久化缓存，避免每次启动重复并发拉取全部分流
         if (!forceRefresh) {
             let cached = this.loadData('shuntCache')
             if (cached && typeof cached === 'object') {
@@ -386,19 +401,17 @@ class JM extends ComicSource {
         const seenUrls = new Map()
         const uniqueIndices = []
 
-        const tasks = []
+        const results = []
+        const overallDeadline = Date.now() + 30000
         for (let i = 1; i <= MAX_SHUNTS; i++) {
-            tasks.push(
-                this._fetchCdnUrl(i).catch(() => ({ index: i, url: null }))
-            )
-        }
-        const results = await Promise.all(tasks)
-
-        for (const r of results) {
+            if (Date.now() >= overallDeadline) break
+            const r = await this._fetchCdnUrlWithTimeout(i, 3000)
+            results.push(r)
             if (r.url && !seenUrls.has(r.url)) {
                 seenUrls.set(r.url, r.index)
                 uniqueIndices.push(r.index)
             }
+            await new Promise(r => setTimeout(r, 100))
         }
 
         this._shuntMapping = uniqueIndices
@@ -413,23 +426,56 @@ class JM extends ComicSource {
 
     // ---------- 节点 Ping ----------
     async testApiNode(domain) {
-        let testPath = "/promote?page=1"
-        let url = `https://${domain}${testPath}`
+        const SETTING_TIMEOUT = 6000
+        const PROBE_TIMEOUT = 6000
         let time = Math.floor(Date.now() / 1000)
         let startTime = Date.now()
-
         try {
             let res = await Promise.race([
-                Network.get(url, this.getApiHeaders(time)),
-                new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 4000))
+                Network.get(`https://${domain}/setting?t=${time}`, this.getApiHeaders(time)),
+                new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), SETTING_TIMEOUT))
             ])
-            if (res.status !== 200) {
-                return { success: false, latency: 0 }
+            if (res && res.status === 200) {
+                let json = JSON.parse(res.body)
+                if (json && json.code === 200) {
+                    let data = json.data
+                    let version = ""
+                    let ok = false
+                    if (typeof data === 'string' && data.length > 0) {
+                        try {
+                            let obj = JSON.parse(this.convertData(data, `${time}185Hcomic3PAPP7R`))
+                            version = obj["jm3_version"] || obj["version"] || ""
+                            ok = true
+                        } catch (e) {
+                            ok = false
+                        }
+                    } else if (data && typeof data === 'object') {
+                        version = data["jm3_version"] || data["version"] || ""
+                        ok = true
+                    }
+                    if (ok) {
+                        return {
+                            success: true,
+                            latency: Date.now() - startTime,
+                            tier: 1,
+                            detail: version ? `v${version}` : "OK"
+                        }
+                    }
+                }
             }
-            let latency = Date.now() - startTime
-            return { success: true, latency: latency }
         } catch (e) {
-            return { success: false, latency: 0 }
+        }
+        try {
+            let res2 = await Promise.race([
+                Network.get(`https://${domain}/promote?page=1`, this.getApiHeaders(Math.floor(Date.now() / 1000))),
+                new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), PROBE_TIMEOUT))
+            ])
+            if (res2 && res2.status === 200) {
+                return { success: true, latency: Date.now() - startTime, tier: 2, detail: "网关可用" }
+            }
+            return { success: false, latency: 0, tier: 0, detail: `HTTP ${res2 ? res2.status : "?"}` }
+        } catch (e) {
+            return { success: false, latency: 0, tier: 0, detail: "连接失败" }
         }
     }
 
@@ -449,25 +495,25 @@ class JM extends ComicSource {
 
     async optimizeNodes() {
         UI.showMessage("正在测试节点延迟...")
-        // 测速范围：内置主池 + jm1.4.0 补充池 + 远端新增域名（固定顺序，编号稳定）
         const domains = this._getAllTestDomains()
-
-        // 同步创建所有 Promise，确保请求同时发出
         const promises = []
         for (let i = 0; i < domains.length; i++) {
             promises.push(this.testApiNode(domains[i]))
         }
+        const serverPromise = this.testDomainServers()
         const nodeResults = await Promise.all(promises)
+        const serverResults = await serverPromise
 
         const results = []
         for (let i = 0; i < domains.length; i++) {
-            let isBackup = !JM.fallbackServers.includes(domains[i])
+            let r = nodeResults[i]
             results.push({
                 index: i + 1,
                 domain: domains[i],
-                latency: nodeResults[i].latency,
-                success: nodeResults[i].success,
-                isBackup: isBackup
+                latency: r.latency,
+                success: r.success,
+                tier: r.tier || 0,
+                detail: r.detail || ""
             })
         }
 
@@ -475,35 +521,79 @@ class JM extends ComicSource {
             if (!a.success && !b.success) return 0
             if (!a.success) return 1
             if (!b.success) return -1
+            if (a.tier !== b.tier) return a.tier - b.tier
             return a.latency - b.latency
         })
 
-        let message = "节点延迟测试结果（编号与 Api域名 线路一一对应）:\n\n"
+        const okCount = results.filter((r) => r.success).length
+        let message = `可用 ${okCount}/${results.length} 条线路:\n\n`
         for (let i = 0; i < results.length; i++) {
             let r = results[i]
-            let status = r.success ? `${r.latency}ms` : "连接失败"
-            let mark = i === 0 && r.success ? " 👈 最快" : ""
-            message += `线路${r.index}: ${r.domain}${r.isBackup ? " (备用)" : ""}\n延迟: ${status}${mark}\n\n`
+            let status = r.success ? `${r.latency}ms` : (r.detail || "连接失败")
+            message += `线路${r.index}: ${r.domain}\n延迟: ${status}\n\n`
+        }
+
+        message += "域名服务器:\n"
+        for (let s of serverResults) {
+            message += `${s.ok ? "正常" : "异常"} ${s.host}${s.version ? ` (${s.version})` : ""}\n`
         }
 
         let best = results[0]
         if (!best.success) {
-            message += "所有节点均连接失败，请检查网络后重试"
+            message += "\n所有节点均连接失败，请检查网络或稍后重试"
         }
 
-        UI.showDialog(
-            "节点延迟",
-            message,
-            [
-                { text: "关闭", callback: () => { } },
-                { text: "重新测试", callback: () => this.optimizeNodes() }
-            ]
-        )
+        let buttons = [
+            { text: "关闭", callback: () => { } },
+            { text: "重新测试", callback: () => setTimeout(() => this.optimizeNodes(), 100) }
+        ]
+        if (best.success) {
+            buttons.splice(1, 0, {
+                text: `使用线路${best.index}`,
+                callback: () => this._applyApiLine(best.index, best.domain)
+            })
+        }
+
+        UI.showDialog("节点延迟", message, buttons)
+    }
+
+    _applyApiLine(index, domain) {
+        try {
+            this.saveSetting('apiDomain', String(index))
+            this._activeApiIndex = index - 1
+            this._shuntMapping = null
+            this._shuntResults = null
+            UI.showMessage(`已切换到线路${index}: ${domain}`)
+        } catch (e) {
+            UI.showMessage(`切换失败，请手动在设置中选择线路${index}: ${domain}`)
+        }
+    }
+
+    async testDomainServers() {
+        let domainSecret = "diosfjckwpqpdfjkvnqQjsik"
+        const tasks = JM.domainServerUrls.map(async (url) => {
+            let host = url.replace(/^https?:\/\//, "").split("/")[0]
+            try {
+                let res = await Promise.race([
+                    fetch(url, { headers: this.baseHeaders }),
+                    new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 8000))
+                ])
+                if (!res || res.status !== 200) {
+                    return { host: host, ok: false, version: "" }
+                }
+                let json = JSON.parse(this.convertData(await res.text(), domainSecret))
+                let version = (json["Version"] || "").toString()
+                let ok = Array.isArray(json["Server"]) && json["Server"].length > 0
+                return { host: host, ok: ok, version: version }
+            } catch (e) {
+                return { host: host, ok: false, version: "" }
+            }
+        })
+        return await Promise.all(tasks)
     }
 
     // ---------- 图片分流测速 ----------
     async testImageSpeed() {
-        // 覆盖全部去重后的分流线路（服务端最多 10 个分流）
         const MAX_OPTIONS = 10
         const TEST_IMG_BASE = "/media/photos/209654/"
         const TEST_IMG_NAMES = ["00001.webp", "00002.webp", "00003.webp"]
@@ -511,30 +601,26 @@ class JM extends ComicSource {
 
         UI.showMessage("正在获取分流列表...")
 
-        // ===== 第一步：获取去重映射（选项 N → 实际线路编号） =====
         const mapping = await this._buildShuntMapping(true)
         const optionIndices = mapping.slice(0, MAX_OPTIONS)
 
-        // ===== 第二步：获取每个选项对应的 CDN 域名（优先复用上一步拉取的结果） =====
         const knownResults = Array.isArray(this._shuntResults) ? this._shuntResults : []
         const fetchTasks = optionIndices.map(idx => {
             let cached = knownResults.find(r => r && r.index === idx && r.url)
             if (cached) return Promise.resolve(cached)
-            return this._fetchCdnUrl(idx).catch(() => ({ index: idx, url: null }))
+            return this._fetchCdnUrlWithTimeout(idx, 3000)
         })
         const cdnResults = await Promise.all(fetchTasks)
 
         UI.showMessage("正在测速...")
 
-        // ===== 第三步：并行测速 =====
         const testTasks = cdnResults.map(r => {
             if (!r.url) return Promise.resolve({ speed: 0, size: 0, success: false })
             return this._testSingleDomain(r.url, TEST_IMG_BASE, TEST_IMG_NAMES, IMG_TIMEOUT_MS)
         })
         const testResults = await Promise.all(testTasks)
 
-        // ===== 第四步：构建结果并排序 =====
-        const entries = optionIndices.map((shuntIdx, i) => ({
+        const sorted = optionIndices.map((shuntIdx, i) => ({
             option: i + 1,
             shunt: shuntIdx,
             url: cdnResults[i].url || "获取失败",
@@ -543,8 +629,7 @@ class JM extends ComicSource {
             success: cdnResults[i].url ? testResults[i].success : false
         }))
 
-        // 按速度降序
-        entries.sort((a, b) => {
+        sorted.sort((a, b) => {
             if (!a.success && !b.success) return 0
             if (!a.success) return 1
             if (!b.success) return -1
@@ -552,25 +637,19 @@ class JM extends ComicSource {
         })
 
         let message = "图片分流测速结果:\n\n"
-        for (let i = 0; i < entries.length; i++) {
-            const r = entries[i]
+        for (let i = 0; i < sorted.length; i++) {
+            const r = sorted[i]
             let status
             if (r.success) {
                 status = `${this.formatSpeed(r.speed)}  (${this.formatSize(r.size)})`
             } else {
                 status = "连接失败"
             }
-            const mark = (i === 0 && r.success) ? " 👈 最快" : ""
-            message += `分流选项${r.option} (线路${r.shunt})\n${r.url}\n速度: ${status}${mark}\n\n`
+            message += `选项${r.option} → 实际线路${r.shunt}\n${r.url}\n速度: ${status}\n\n`
         }
 
-        if (entries.every(r => !r.success)) {
+        if (sorted.every(r => !r.success)) {
             message += "所有节点均连接失败，请检查网络后重试"
-            UI.showDialog("图片分流测速", message, [
-                { text: "关闭", callback: () => { } },
-                { text: "重新测速", callback: () => setTimeout(() => this.testImageSpeed(), 100) }
-            ])
-            return
         }
 
         UI.showDialog(
@@ -578,16 +657,11 @@ class JM extends ComicSource {
             message,
             [
                 { text: "关闭", callback: () => { } },
-                { text: "重新测速", callback: () => this.testImageSpeed() }
+                { text: "重新测速", callback: () => setTimeout(() => this.testImageSpeed(), 100) }
             ]
         )
     }
 
-    /**
-     * 获取指定线路的图片 CDN 域名
-     * @param {number} index - 线路编号 (1-10)
-     * @returns {Promise<{index: number, url: string|null}>}
-     */
     async _fetchCdnUrl(index) {
         try {
             const res = await this.get(`${this.baseUrl}/setting?app_img_shunt=${index}&express=`)
@@ -599,20 +673,25 @@ class JM extends ComicSource {
         }
     }
 
-    /**
-     * 对单个 CDN 域名进行测速：并行下载多张小图，计算总大小与耗时
-     * @param {string} cdnUrl - CDN 域名（如 "https://cdn-xxx.net"）
-     * @param {string} imgBase - 图片路径前缀
-     * @param {string[]} imgNames - 待下载的图片文件名列表
-     * @param {number} timeoutMs - 单张图片超时毫秒数
-     * @returns {Promise<{speed: number, size: number, success: boolean}>}
-     */
+    async _fetchCdnUrlWithTimeout(index, timeoutMs = 3000) {
+        try {
+            const fetchPromise = this.get(`${this.baseUrl}/setting?app_img_shunt=${index}&express=`)
+            const timeoutPromise = new Promise((_, reject) =>
+                setTimeout(() => reject(new Error('timeout')), timeoutMs)
+            )
+            const res = await Promise.race([fetchPromise, timeoutPromise])
+            const setting = JSON.parse(res)
+            return { index, url: setting["img_host"] || null }
+        } catch (e) {
+            return { index, url: null }
+        }
+    }
+
     async _testSingleDomain(cdnUrl, imgBase, imgNames, timeoutMs) {
         const startTime = Date.now()
         let totalSize = 0
         let anySuccess = false
 
-        // 并行下载所有图片
         const downloads = imgNames.map(imgName =>
             this._downloadImage(`${cdnUrl}${imgBase}${imgName}`, timeoutMs)
         )
@@ -636,12 +715,6 @@ class JM extends ComicSource {
         return { speed: speedMBps, size: totalSize, success: true }
     }
 
-    /**
-     * 下载单张图片，带超时控制
-     * @param {string} url - 图片完整 URL
-     * @param {number} timeoutMs - 超时毫秒数
-     * @returns {Promise<ArrayBuffer|null>} - 成功返回 ArrayBuffer，失败返回 null
-     */
     async _downloadImage(url, timeoutMs) {
         try {
             const fetchPromise = fetch(url, { headers: this.getImgHeaders() })
@@ -658,7 +731,8 @@ class JM extends ComicSource {
     }
     // ---------- 数据转换 ----------
     parseComic(comic) {
-        let id = comic.id.toString()
+        let id = this._normalizeComicId(comic.id)
+        if (id == null) id = comic.id.toString()
         let author = comic.author ?? ""
         let title = comic.name ?? ""
         let description = comic.description ?? ""
@@ -685,117 +759,144 @@ class JM extends ComicSource {
         let data = Convert.decodeBase64(input)
         let decrypted = Convert.decryptAesEcb(data, key)
         let res = Convert.decodeUtf8(decrypted)
-        let start = 0
-        while (start < res.length && res[start] !== '{' && res[start] !== '[') {
-            start++
-        }
-        let end = res.length - 1
-        while (end > start && res[end] !== '}' && res[end] !== ']') {
-            end--
+
+        let start = res.indexOf('{')
+        let arrayStart = res.indexOf('[')
+        if (arrayStart !== -1 && (start === -1 || arrayStart < start)) start = arrayStart
+
+        let end = res.lastIndexOf('}')
+        let arrayEnd = res.lastIndexOf(']')
+        if (arrayEnd !== -1 && (end === -1 || arrayEnd > end)) end = arrayEnd
+
+        if (start === -1 || end === -1 || start >= end) {
+            throw new Error("解密失败：服务器返回了非预期的数据格式")
         }
         return res.substring(start, end + 1)
     }
 
+    _cleanError(message) {
+        let e = new Error(message)
+        e.stack = message
+        return e
+    }
+
     // ---------- 核心请求方法 ----------
-    async get(url) {
+    async get(url, _isRetry = false, _invalidMsg = '无效数据') {
         let kJmSecret = "185Hcomic3PAPP7R"
-        // 自动域名切换：主域名失败后依次尝试其他域名
         let lastError = null
-        const urls = this._rebuildUrlCandidates(url)
-        for (let candidate of urls) {
+        const candidates = this._rebuildUrlCandidates(url)
+        for (let candidate of candidates) {
             let time = Math.floor(Date.now() / 1000)
             try {
                 let res = await Network.get(candidate, this.getApiHeaders(time))
-                if (res.status !== 200) {
-                    if (res.status === 401) {
-                        let json = JSON.parse(res.body);
-                        let message = json.errorMsg;
-                        if (message === "請先登入會員") {
-                            throw new Error("Login expired");
+                if (res.status === 401) {
+                    let errorMsg
+                    try {
+                        errorMsg = JSON.parse(res.body).errorMsg
+                    } catch (e) {
+                        errorMsg = null
+                    }
+                    if (errorMsg === "請先登入會員") {
+                        if (_isRetry) {
+                            throw new Error("登录已过期，请重新登录")
                         }
-                        throw new Error(message ?? `HTTP ${res.status}`);
+                        if (!this._reloginLock) {
+                            this._reloginLock = true
+                            throw new Error("Login expired")
+                        }
+                        for (let i = 0; i < 60; i++) {
+                            if (!this._reloginLock) break
+                            await new Promise(r => setTimeout(r, 200))
+                        }
+                        this._reloginLock = false
+                        return await this.get(url, true, _invalidMsg)
                     }
-                    if (res.status >= 500) {
-                        lastError = new Error(`服务器临时不可用 (${res.status})，请稍后重试`)
-                        continue
-                    }
-                    throw new Error(`HTTP ${res.status}`);
+                    throw new Error(errorMsg ?? `HTTP ${res.status}`)
                 }
-                let json = JSON.parse(res.body)
+                if (res.status >= 500) {
+                    lastError = new Error(`服务器临时不可用 (${res.status})，请稍后重试`)
+                    continue
+                }
+                if (res.status !== 200) {
+                    throw new Error(`HTTP ${res.status}`)
+                }
+                this._reloginLock = false
+                let json
+                try {
+                    json = JSON.parse(res.body)
+                } catch (e) {
+                    throw this._cleanError(`解析服务器响应失败: HTTP ${res.status}`)
+                }
                 let data = json.data
                 if (typeof data !== 'string') {
-                    throw new Error('无效数据')
+                    throw this._cleanError(_invalidMsg)
                 }
                 return this.convertData(data, `${time}${kJmSecret}`)
             } catch (e) {
                 if (e.message === "Login expired") throw e
-                lastError = e
                 if (String(e.message).startsWith('HTTP 4')) throw e
-                // 网络错误或5xx → 尝试下一个域名
+                lastError = e
             }
         }
         throw lastError ?? new Error("所有域名均请求失败")
     }
 
-    // 构造候选 URL 列表：将 url 中的 host 替换为各备选域名
-    _rebuildUrlCandidates(url) {
-        try {
-            const m = url.match(/^(https:\/\/[^/]+)(\/.*)?$/)
-            if (!m) return [url]
-            const path = m[2] || ""
-            const hosts = this._resolveBaseUrls().map((d) => `https://${d}`)
-            const seen = new Set()
-            const list = []
-            for (let h of hosts) {
-                if (!seen.has(h)) {
-                    seen.add(h)
-                    list.push(h + path)
-                }
-            }
-            if (!list.includes(url)) list.unshift(url)
-            return list
-        } catch (e) {
-            return [url]
-        }
-    }
-
-    async post(url, body) {
+    async post(url, body, _isRetry = false, _allowNonString = false) {
         let kJmSecret = "185Hcomic3PAPP7R"
         let lastError = null
-        const urls = this._rebuildUrlCandidates(url)
-        for (let candidate of urls) {
+        const candidates = this._rebuildUrlCandidates(url)
+        for (let candidate of candidates) {
             let time = Math.floor(Date.now() / 1000)
             try {
                 let res = await Network.post(candidate, {
                     ...this.getApiHeaders(time),
                     "Content-Type": "application/x-www-form-urlencoded"
                 }, body)
-                if (res.status !== 200) {
-                    if (res.status === 401) {
-                        let json = JSON.parse(res.body);
-                        let message = json.errorMsg;
-                        if (message === "請先登入會員") {
-                            throw new Error("Login expired");
+                if (res.status === 401) {
+                    let errorMsg
+                    try {
+                        errorMsg = JSON.parse(res.body).errorMsg
+                    } catch (e) {
+                        errorMsg = null
+                    }
+                    if (errorMsg === "請先登入會員") {
+                        if (_isRetry) {
+                            throw new Error("登录已过期，请重新登录")
                         }
-                        throw new Error(message ?? `HTTP ${res.status}`);
+                        if (!this._reloginLock) {
+                            this._reloginLock = true
+                            throw new Error("Login expired")
+                        }
+                        for (let i = 0; i < 60; i++) {
+                            if (!this._reloginLock) break
+                            await new Promise(r => setTimeout(r, 200))
+                        }
+                        this._reloginLock = false
+                        return await this.post(url, body, true, _allowNonString)
                     }
-                    if (res.status >= 500) {
-                        lastError = new Error(`服务器临时不可用 (${res.status})，请稍后重试`)
-                        continue
-                    }
-                    throw new Error(`HTTP ${res.status}`);
+                    throw new Error(errorMsg ?? `HTTP ${res.status}`)
                 }
+                if (res.status >= 500) {
+                    lastError = new Error(`服务器临时不可用 (${res.status})，请稍后重试`)
+                    continue
+                }
+                if (res.status !== 200) {
+                    throw new Error(`HTTP ${res.status}`)
+                }
+                this._reloginLock = false
                 let json = JSON.parse(res.body)
                 let data = json.data
                 if (typeof data !== 'string') {
+                    if (_allowNonString) {
+                        return JSON.stringify(data)
+                    }
                     throw new Error('无效数据')
                 }
                 return this.convertData(data, `${time}${kJmSecret}`)
             } catch (e) {
                 if (e.message === "Login expired") throw e
-                lastError = e
                 if (String(e.message).startsWith('HTTP 4')) throw e
-                // 网络错误或5xx → 尝试下一个域名
+                lastError = e
             }
         }
         throw lastError ?? new Error("所有域名均请求失败")
@@ -810,31 +911,33 @@ class JM extends ComicSource {
             const now = new Date()
             const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
             if (lastCheckInDate && lastCheckInDate === today) {
-                if (isTask) return
-                UI.showMessage("今日已签到")
-                throw new Error("今日已签到")
+                if (!isTask) UI.showMessage("今日已签到")
+                return
             }
             if (!this.loadData("uid")) {
                 if (isTask) return
                 UI.showMessage("登录已过期，正在重新登录...")
-                throw new Error("Login expired")
+                return
             }
             const uid = this.loadData("uid")
             const checkRecordRes = await this.get(`${this.baseUrl}/daily?user_id=${uid}`)
             const checkRecord = JSON.parse(checkRecordRes)
             if (!('daily_id' in checkRecord)) {
                 UI.showMessage("签到失败：无法获取签到标识")
-                throw new Error("无效的签到标识，签到失败")
+                return
             }
             const daily_id = checkRecord.daily_id
-            const checkResultRes = await this.post(`${this.baseUrl}/daily_chk`, `user_id=${uid}&daily_id=${daily_id}`)
+            const checkResultRes = await this.post(`${this.baseUrl}/daily_chk`, `user_id=${uid}&daily_id=${daily_id}`, false, true)
             const checkResult = JSON.parse(checkResultRes)
-            if (!checkResult.msg) {
+            const msg = Array.isArray(checkResult) ? "签到成功" : (checkResult.msg || null)
+            if (!msg) {
                 UI.showMessage("签到失败：服务器返回异常")
-                throw new Error("无效的签到结果，签到失败")
+                return
             }
-            UI.showMessage(checkResult.msg)
+            UI.showMessage(msg)
             this.saveData("lastCheckInDate", today)
+        } catch (e) {
+            if (!isTask) UI.showMessage("签到失败: " + (e.message || "未知错误"))
         } finally {
             this.dailyCheckInInProgress = false
         }
@@ -857,7 +960,7 @@ class JM extends ComicSource {
         },
 
         logout: () => {
-            for (let domain of this._getAllTestDomains()) {
+            for (let domain of JM.apiDomains) {
                 Network.deleteCookies(`https://${domain}`)
             }
             this.saveData("uid", null);
@@ -910,9 +1013,9 @@ class JM extends ComicSource {
         title: "禁漫天堂X",
         parts: [
             {
-                name: "每週必看",
+                name: "每周必看",
                 type: "fixed",
-                categories: ["每週必看"],
+                categories: ["每周必看"],
                 itemType: "category",
             },
             {
@@ -947,7 +1050,7 @@ class JM extends ComicSource {
                 type: "fixed",
                 categories: [
                     '御姐', '熟女', '巨乳', '貧乳', '女性支配', '教師', '女僕', '護士',
-                    '泳裝', '眼鏡', '連褲襪', '其他制服', '兔女郎'
+                    '泳裝', '眼鏡', '连裤袜', '其他制服', '兔女郎'
                 ],
                 itemType: "search",
             },
@@ -1009,7 +1112,7 @@ class JM extends ComicSource {
                             "mv_w-周排行",
                             "mv_t-日排行",
                             "mp-最多圖片",
-                            "tf-最多喜歡",
+                            "tf-最多喜欢",
                         ],
                     }
                 ]
@@ -1044,7 +1147,7 @@ class JM extends ComicSource {
                 "mv_t-日排行",
             ],
             load: async (option, page) => {
-                return this.categoryComics.load("總排行", "0", [option], page)
+                return this.categoryComics.load("总排行", "0", [option], page)
             }
         }
     }
@@ -1081,7 +1184,7 @@ class JM extends ComicSource {
                     "mv_w-周排行",
                     "mv_t-日排行",
                     "mp-最多圖片",
-                    "tf-最多喜歡",
+                    "tf-最多喜欢",
                 ],
                 label: "排序",
             }
@@ -1094,26 +1197,91 @@ class JM extends ComicSource {
         singleFolderForSingleComic: true,
 
         addOrDelFavorite: async (comicId, folderId, isAdding) => {
+            const cid = this._normalizeComicId(comicId)
+            if (cid == null || !/^\d{5,}$/.test(cid)) {
+                console.log(`忽略无效漫画ID: ${comicId}`)
+                return
+            }
             if (isAdding) {
-                await this.post(`${this.baseUrl}/favorite`, `aid=${comicId}`)
-                await this.post(`${this.baseUrl}/favorite_folder`, `type=move&folder_id=${folderId}&aid=${comicId}`)
+                await this.post(`${this.baseUrl}/favorite`, `aid=${cid}`)
+                await this.post(`${this.baseUrl}/favorite_folder`, `type=move&folder_id=${folderId}&aid=${cid}`)
             } else {
-                await this.post(`${this.baseUrl}/favorite`, `aid=${comicId}`)
+                await this.post(`${this.baseUrl}/favorite`, `aid=${cid}`)
             }
         },
 
         loadFolders: async (comicId) => {
-            let res = await this.get(`${this.baseUrl}/favorite`)
-            let folders = {
-                "0": this.translate("All")
+            const FOLDER_CACHE_TTL = 5 * 60 * 1000
+            let cachedFolders = null
+            let cachedFavoriteMap = {}
+
+            if (this._folderCache && this._folderCache.ts && (Date.now() - this._folderCache.ts) < FOLDER_CACHE_TTL) {
+                cachedFolders = this._folderCache.folders
+                cachedFavoriteMap = this._folderCache.favoriteMap || {}
             }
-            let json = JSON.parse(res)
-            for (let e of json.folder_list) {
-                folders[e.FID.toString()] = e.name
+
+            let folders = cachedFolders
+            let favoriteMap = cachedFavoriteMap
+
+            let fetchPromise = null
+            if (!folders) {
+                fetchPromise = (async () => {
+                    try {
+                        let res = await this.get(`${this.baseUrl}/favorite`)
+                        let json = JSON.parse(res)
+                        let f = { "0": this.translate("All") }
+                        for (let e of json.folder_list) {
+                            f[e.FID.toString()] = e.name
+                        }
+                        return { folders: f, folderList: json.folder_list }
+                    } catch (e) {
+                        if (e && e.message === "Login expired") {
+                            throw e
+                        }
+                        console.log("加载收藏夹失败:", e)
+                        return null
+                    }
+                })()
             }
+
+            let favorited = []
+            if (comicId && folders) {
+                if (cachedFavoriteMap[comicId] !== undefined) {
+                    favorited = cachedFavoriteMap[comicId]
+                }
+            }
+
+            if (fetchPromise) {
+                let result = await fetchPromise
+                if (result) {
+                    folders = result.folders
+                    this._folderCache = {
+                        ts: Date.now(),
+                        folders: folders,
+                        favoriteMap: cachedFavoriteMap
+                    }
+                    if (comicId) {
+                        let folderIds = ["0"]
+                        for (let e of result.folderList) {
+                            folderIds.push(e.FID.toString())
+                        }
+                        try {
+                            favorited = await this._findComicFavoriteFolders(comicId, folderIds)
+                        } catch (e) {
+                            console.log("查询漫画收藏状态失败:", e)
+                            favorited = []
+                        }
+                        this._folderCache.favoriteMap[comicId] = favorited
+                    }
+                } else if (!folders) {
+                    folders = { "0": this.translate("All") }
+                    favorited = []
+                }
+            }
+
             return {
-                folders: folders,
-                favorited: []
+                folders: folders || { "0": this.translate("All") },
+                favorited: favorited
             }
         },
 
@@ -1129,8 +1297,9 @@ class JM extends ComicSource {
             let order = this.loadSetting('favoriteOrder')
             let res = await this.get(`${this.baseUrl}/favorite?folder_id=${folder}&page=${page}&o=${order}`)
             let json = JSON.parse(res)
-            let total = json.total
-            let maxPage = Math.ceil(total / 20)
+            let total = Number(json.total ?? json.count ?? 0) || 0
+            let perPage = 20
+            let maxPage = Math.max(1, Math.ceil(total / perPage))
             let comics = json.list.map((e) => this.parseComic(e))
             return {
                 comics: comics,
@@ -1139,12 +1308,64 @@ class JM extends ComicSource {
         },
     }
 
+    async _findComicFavoriteFolders(comicId, folderIds) {
+        if (!comicId) return []
+        let target = this._normalizeComicId(comicId)
+        if (!/^\d{5,}$/.test(target)) return []
+        let found = []
+        let results = await Promise.all(folderIds.map(async (folderId) => {
+            try {
+                let order = this.loadSetting('favoriteOrder')
+                let page = 1
+                while (true) {
+                    let res = await this.get(`${this.baseUrl}/favorite?folder_id=${folderId}&page=${page}&o=${order}`)
+                    let json = JSON.parse(res)
+                    if (json.list && json.list.some((e) => String(e.id) === target)) {
+                        return folderId
+                    }
+                    let maxPage = Math.ceil((json.total || 0) / 20)
+                    if (page >= maxPage || !json.list || json.list.length === 0) {
+                        return null
+                    }
+                    page++
+                }
+            } catch (e) {
+                console.log(`查询收藏夹 ${folderId} 失败:`, e)
+                return null
+            }
+        }))
+        for (let r of results) {
+            if (r != null && !found.includes(r)) {
+                found.push(r)
+            }
+        }
+        return found
+    }
+
     // ---------- 漫画详情 ----------
     comic = {
         loadInfo: async (id) => {
+            this._userActive = true;
             id = this._normalizeComicId(id)
-            let res = await this.get(`${this.baseUrl}/album?id=${id}`);
-            let data = JSON.parse(res)
+            let res
+            try {
+                res = await this.get(`${this.baseUrl}/album?id=${id}`)
+            } catch (e) {
+                if (e.message === '无效数据') {
+                    throw this._cleanError("不存在的漫画码")
+                }
+                if (e.message === '解密失败：服务器返回了非预期的数据格式') {
+                    throw this._cleanError("获取漫画详情失败，该漫画可能被服务器限制或下架")
+                }
+                throw e
+            }
+            let data
+            try {
+                data = JSON.parse(res)
+            } catch (e) {
+                console.log(`[JM] 漫画 ${id} 详情解析失败，原始文本:`, String(res).substring(0, 100))
+                throw this._cleanError("获取漫画详情失败，该漫画可能被服务器限制或下架")
+            }
             let author = data.author ?? []
             let works = data.works ?? []
             let actors = data.actors ?? []
@@ -1154,12 +1375,12 @@ class JM extends ComicSource {
                 let title = e.name ?? ''
                 title = title.trim()
                 if (title.length === 0) {
-                    title = `第${e["sort"]}話`
+                    title = `第${e["sort"]}话`
                 }
                 chapters[`ep_${e.id}`] = title
             }
             if (Object.keys(chapters).length === 0) {
-                chapters[`ep_${id}`] = '第1話'
+                chapters[`ep_${id}`] = '第1话'
             }
             let tags = data.tags ?? []
             let related = (data["related_list"] ?? []).map((e) => new Comic({
@@ -1193,6 +1414,7 @@ class JM extends ComicSource {
                     "View": data.total_views ? [data.total_views] : [],
                 },
                 recommend: related,
+                isFavorite: data.is_favorite ?? false,
                 isLiked: data.liked ?? false,
                 updateTime: updateDate,
             })
@@ -1280,7 +1502,6 @@ class JM extends ComicSource {
         _makeImageRetry: (url) => {
             let tried = 0;
             return () => {
-                // 依次尝试所有备用图片CDN（官方域名池 + 合并池），不包含当前已尝试的域名
                 const fallbacks = JM.fallbackImageUrls.filter((u) => !url.startsWith(u));
                 if (tried >= fallbacks.length) return null;
                 const newUrl = url.replace(/https:\/\/[^/]+/, fallbacks[tried]);
@@ -1332,7 +1553,7 @@ class JM extends ComicSource {
             let res = await this.post(`${this.baseUrl}/comment`, params)
             let json = JSON.parse(res)
             if (json.status === "fail") {
-                throw new Error(json.msg ?? 'Failed to send comment')
+                throw new Error(json.msg ?? '评论失败')
             }
             return "ok"
         },
@@ -1367,7 +1588,7 @@ class JM extends ComicSource {
             let res = await this.post(`${this.baseUrl}/comment`, params)
             let json = JSON.parse(res)
             if (json.status === "fail") {
-                throw new Error(json.msg ?? 'Failed to send comment')
+                throw new Error(json.msg ?? '无法发送评论')
             }
             return "ok"
         },
@@ -1400,12 +1621,14 @@ class JM extends ComicSource {
                 { value: '3', text: '线路 3' },
                 { value: '4', text: '线路 4' },
                 { value: '5', text: '线路 5' },
-                { value: '6', text: '线路 6 (备用)' },
-                { value: '7', text: '线路 7 (备用)' },
-                { value: '8', text: '线路 8 (备用)' },
-                { value: '9', text: '线路 9 (备用)' },
+                { value: '6', text: '线路 6' },
+                { value: '7', text: '线路 7' },
+                { value: '8', text: '线路 8' },
+                { value: '9', text: '线路 9' },
+                { value: '10', text: '线路 10' },
+                { value: '11', text: '线路 11' },
             ],
-            default: "1",
+            default: "3",
         },
         imageStream: {
             title: "Image Stream",
@@ -1445,7 +1668,7 @@ class JM extends ComicSource {
             title: "手动签到",
             type: "callback",
             buttonText: "签到",
-            callback: () => this.dailyCheckIn()
+            callback: () => this.dailyCheckIn().catch(() => {})
         },
         favoriteOrder: {
             title: "Favorite Order",
@@ -1485,8 +1708,6 @@ class JM extends ComicSource {
             'Optimize Nodes': '节点优选',
             'Image Speed Test': '图片分流测速',
             'Start Test': '开始测速',
-            'Clear Optimization': '清除优选结果',
-            'Clear': '清除',
             'Favorite Order': '收藏排序',
         },
         'zh_TW': {
@@ -1506,11 +1727,9 @@ class JM extends ComicSource {
             'Work': '作品',
             'Actor': '角色',
             'View': '瀏覽量',
-            'Optimize Nodes': '節點優選',
+            'Optimize Nodes': '节点优选',
             'Image Speed Test': '圖片分流測速',
             'Start Test': '開始測速',
-            'Clear Optimization': '清除優選結果',
-            'Clear': '清除',
             'Favorite Order': '收藏排序',
         }
     }
