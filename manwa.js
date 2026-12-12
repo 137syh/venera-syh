@@ -2,7 +2,7 @@
 class ManWa extends ComicSource {
   name = "漫蛙";
   key = "manwaba";
-  version = "1.2.1";
+  version = "1.2.2";
   minAppVersion = "1.6.0";
   url = "https://137syh.github.io/venera-syh/manwa.js";
 
@@ -498,21 +498,18 @@ class ManWa extends ComicSource {
         return result;
       },
     },
-    {
-      title: "最新更新",
-      type: "multiPageComicList",
-      load: async (page) => this.loadCate("", 0, -1, 0, page),
-    },
-    {
-      title: "热门收藏",
-      type: "multiPageComicList",
-      load: async (page) => this.loadCate("", 4, -1, 0, page),
-    },
   ];
 
   category = {
     title: this.name,
     parts: [
+      {
+        name: "发现",
+        type: "fixed",
+        categories: ["最新更新", "热门收藏"],
+        itemType: "category",
+        categoryParams: ["sort:0", "sort:4"],
+      },
       {
         name: "类型",
         type: "fixed",
@@ -543,12 +540,15 @@ class ManWa extends ComicSource {
       let tag = param || "";
       let status = parseInt(options[0] === "2" ? -1 : (options[0] || -1), 10);
       let day = parseInt(options[1] || 0, 10);
-      const sort = parseInt(options[2] || 0, 10);
+      let sort = parseInt(options[2] || 0, 10);
       if (tag.startsWith("status:")) {
         status = parseInt(tag.slice(7), 10);
         tag = "";
       } else if (tag.startsWith("day:")) {
         day = parseInt(tag.slice(4), 10);
+        tag = "";
+      } else if (tag.startsWith("sort:")) {
+        sort = parseInt(tag.slice(5), 10);
         tag = "";
       }
       return this.loadCate(tag, sort, status, day, page);
