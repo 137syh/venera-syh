@@ -1,9 +1,9 @@
 class Acgs51 extends ComicSource {
     name = "51漫画"
-    key = "51acg"
-    version = "1.0.0"
-    minAppVersion = "1.5.0"
-    url = "https://137syh.github.io/venera-syh/blmh3.js"
+    key = "acgs51"
+    version = "1.1.0"
+    minAppVersion = "1.0.0"
+    url = "https://137syh.github.io/venera-syh/51acg.js"
 
     static UA = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
 
