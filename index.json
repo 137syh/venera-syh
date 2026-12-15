@@ -49,18 +49,21 @@
     "name": "B里漫画",
     "fileName": "blmh3.js",
     "key": "blmh3",
-    "version": "1.0.0"
+    "version": "1.0.0",
+    "description": "H"
   },
   {
-    "name": "漫画源09",
-    "fileName": "source_09.js",
-    "key": "source_09",
-    "version": "1.0.0"
+    "name": "摸摸漫画",
+    "fileName": "momomh.js",
+    "key": "momomh",
+    "version": "1.0.0",
+    "description": "H"
   },
   {
     "name": "漫画源10",
     "fileName": "source_10.js",
     "key": "source_10",
-    "version": "1.0.0"
+    "version": "1.0.0",
+    "description": ""
   }
 ]
