@@ -3,7 +3,7 @@ class MomoComic extends ComicSource {
     key = "momomh"
     version = "1.0.0"
     minAppVersion = "1.16.0"
-    url = "https://137syh.github.io/venera-syh/blmh3.js"
+    url = "https://137syh.github.io/venera-syh/momomh.js"
 
     static ua = "Mozilla/5.0 (Linux; Android 10; K; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/124.0.6367.82 Mobile Safari/537.36"
 
